@@ -1,0 +1,133 @@
+cilium upgrade \
+  --set tunnel=geneve \
+  --set mtu=1450 \
+  --set enable-health-check-nodeport=true
+
+  kubectl rollout restart ds cilium -n kube-system
+kubectl rollout restart ds cilium-envoy -n kube-system
+
+kubectl exec -n kube-system ds/cilium -- cilium-health status
+
+on master node:
+curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+helm version
+
+helm repo add jetstack https://charts.jetstack.io
+helm repo update
+
+kubectl create namespace cert-manager
+
+
+helm install cert-manager jetstack/cert-manager \
+  --namespace cert-manager \
+  --version v1.20.2 \
+  --set crds.enabled=true
+
+kubectl get pods -n cert-manager -w
+
+helm repo add rancher-stable https://releases.rancher.com/server-charts/stable
+helm repo update
+
+kubectl create namespace cattle-system
+
+
+helm install rancher rancher-stable/rancher \
+  --namespace cattle-system \
+  --set hostname=95.133.253.81.sslip.io \
+  --set bootstrapPassword=admin \
+  --set replicas=3
+
+kubectl get pods -n cattle-system -w
+
+kubectl get ingress -n cattle-system
+
+kubectl -n cattle-system port-forward svc/rancher 8443:443
+
+Gateway API with cilium:
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/latest/download/standard-install.yaml
+
+kubectl get crd | grep gateway
+
+cilium upgrade \
+  --reuse-values \
+  --set gatewayAPI.enabled=true
+
+Create GatewayClass
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: cilium
+spec:
+  controllerName: io.cilium/gateway-controller
+EOF
+
+Create GatewayEndpoints:
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: cilium-gateway
+  namespace: cattle-system
+spec:
+  gatewayClassName: cilium
+  listeners:
+  - name: https
+    protocol: HTTPS
+    port: 443
+    hostname: "95.133.253.81.sslip.io"
+EOF
+
+Attach Rancher via HTTPRoute
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: rancher-route
+  namespace: cattle-system
+spec:
+  parentRefs:
+  - name: cilium-gateway
+  hostnames:
+  - "95.133.253.81.sslip.io"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: rancher
+      port: 443
+EOF
+
+kubectl get gateway -A
+kubectl get httproute -A
+
+cilium config set enable-gateway-api true
+kubectl -n kube-system rollout restart deployment cilium-operator
+kubectl get pods -n kube-system -w
+kubectl -n kube-system rollout restart ds cilium
+
+kubectl annotate gateway -n cattle-system cilium-gateway \
+  gateway.networking.k8s.io/reconcile=trigger --overwrite
+
+cilium config set kube-proxy-replacement true
+
+cilium config set enable-gateway-api-app-protocol false
+cilium config set enable-gateway-api-alpn false
+
+
+Cilium installation from scrach:
+
+helm repo add cilium https://helm.cilium.io/
+helm repo update
+
+helm install cilium cilium/cilium -n kube-system \
+  --set kubeProxyReplacement=true \
+  --set envoy.enabled=false \
+  --set gatewayAPI.enabled=false \
+  --set operator.replicas=1
+

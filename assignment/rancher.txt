@@ -1,0 +1,11 @@
+Client ID: Ov23liYZIcBQyUfSJ8qx
+
+f737b37ef642b61cb375ab58dd019bec41062077
+
+
+kubectl patch settings.management.cattle.io server-url --type=merge -p '{"value":"https://rancher.31.22.104.56.sslip.io"}'
+
+kubectl get settings.management.cattle.io server-url -o jsonpath='{.value}'
+
+
+

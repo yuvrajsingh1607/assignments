@@ -1,0 +1,23 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nvidia-dcgm-exporter
+  namespace: gpu-operator
+  labels:
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app: nvidia-dcgm-exporter
+  namespaceSelector:
+    matchNames:
+      - gpu-operator
+  endpoints:
+    # IMPORTANT: this must be the Service's named port ("gpu-metrics"),
+    # not the numeric port as a string ("9400") — Prometheus Operator
+    # resolves `port:` against the Service's port *name*. Using the
+    # numeric value here causes the target to be silently dropped
+    # (visible only via /api/v1/targets?state=any, not in the normal
+    # active-targets list).
+    - port: gpu-metrics
+      interval: 30s

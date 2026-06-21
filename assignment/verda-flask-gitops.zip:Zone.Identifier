@@ -1,0 +1,4 @@
+[ZoneTransfer]
+ZoneId=3
+ReferrerUrl=https://claude.ai/chat/dc5bb2eb-60f9-40c1-bc66-2fa63797e66c
+HostUrl=https://claude.ai/api/organizations/f8cf8710-369d-4803-989a-cc31a02030cc/conversations/dc5bb2eb-60f9-40c1-bc66-2fa63797e66c/wiggle/download-file?path=%2Fmnt%2Fuser-data%2Foutputs%2Fverda-flask-gitops.zip

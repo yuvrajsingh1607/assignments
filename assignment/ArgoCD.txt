@@ -1,0 +1,444 @@
+helm repo add argo https://argoproj.github.io/argo-helm
+helm repo update
+
+kubectl create namespace argocd
+
+helm install argocd argo/argo-cd \
+  --version 9.5.0 \
+  --namespace argocd
+
+
+
+  NAME: argocd
+LAST DEPLOYED: Sat Jun 20 15:27:57 2026
+NAMESPACE: argocd
+STATUS: deployed
+REVISION: 1
+TEST SUITE: None
+NOTES:
+In order to access the server UI you have the following options:
+
+1. kubectl port-forward service/argocd-server -n argocd 8080:443
+
+    and then open the browser on http://localhost:8080 and accept the certificate
+
+2. enable ingress in the values file `server.ingress.enabled` and either
+      - Add the annotation for ssl passthrough: https://argo-cd.readthedocs.io/en/stable/operator-manual/ingress/#option-1-ssl-passthrough
+      - Set the `configs.params."server.insecure"` in the values file and terminate SSL at your ingress: https://argo-cd.readthedocs.io/en/stable/operator-manual/ingress/#option-2-multiple-ingress-objects-and-hosts
+
+
+After reaching the UI the first time you can login with username: admin and the random password generated during the installation. You can find the password by running:
+
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d
+
+(You should delete the initial secret afterwards as suggested by the Getting Started Guide: https://argo-cd.readthedocs.io/en/stable/getting_started/#4-login-using-the-cli)
+root@master-1:~#
+
+
+
+kubectl patch configmap argocd-cmd-params-cm -n argocd --type merge -p '{"data":{"server.insecure":"true"}}'
+kubectl -n argocd rollout restart deployment argocd-server
+kubectl -n argocd rollout status deployment argocd-server
+
+
+
+# Certificate
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: argocd-gateway-tls
+  namespace: argocd
+spec:
+  secretName: argocd-gateway-tls
+  dnsNames:
+    - "argocd.31.22.104.56.sslip.io"
+  issuerRef:
+    name: rancher
+    kind: Issuer
+EOF
+
+# Step 1 — bootstrap self-signed root issuer
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned-bootstrap
+  namespace: argocd
+spec:
+  selfSigned: {}
+EOF
+
+# Step 2 — a CA certificate, signed by that bootstrap issuer
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: argocd-ca
+  namespace: argocd
+spec:
+  isCA: true
+  commonName: argocd-ca
+  secretName: argocd-ca-secret
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: Issuer
+EOF
+
+# Step 3 — the real Issuer Argo CD's leaf cert will use, backed by that CA
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: argocd
+  namespace: argocd
+spec:
+  ca:
+    secretName: argocd-ca-secret
+EOF
+
+root@master-1:~# kubectl -n argocd get certificate argocd-ca
+ctl -n argocd get issuer argocdNAME        READY   SECRET             AGE
+argocd-ca   True    argocd-ca-secret   87s
+root@master-1:~# kubectl -n argocd get issuer argocd
+NAME     READY   AGE
+argocd   True    29s
+root@master-1:~#
+
+
+# Leaf certificate for the Argo CD hostname
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: argocd-gateway-tls
+  namespace: argocd
+spec:
+  secretName: argocd-gateway-tls
+  dnsNames:
+    - "argocd.31.22.104.56.sslip.io"
+  issuerRef:
+    name: argocd
+    kind: Issuer
+EOF
+
+kubectl -n argocd get certificate argocd-gateway-tls
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: argocd-gateway
+  namespace: argocd
+  labels:
+    io.cilium/gateway: argocd
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "argocd.31.22.104.56.sslip.io"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: argocd-gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: argocd-route
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: argocd-gateway
+  hostnames:
+    - "argocd.31.22.104.56.sslip.io"
+  rules:
+    - backendRefs:
+        - name: argocd-server
+          port: 80
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: argocd-gateway
+  namespace: argocd
+  labels:
+    io.cilium/gateway: argocd
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "argocd.31.22.104.56.sslip.io"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: argocd-gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: argocd-route
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: argocd-gateway
+  hostnames:
+    - "argocd.31.22.104.56.sslip.io"
+  rules:
+    - backendRefs:
+        - name: argocd-server
+          port: 80
+EOF
+
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: argocd-gateway-tls
+  namespace: argocd
+spec:
+  secretName: argocd-gateway-tls
+  dnsNames:
+    - "argocd.95.133.253.146.sslip.io"
+  issuerRef:
+    name: argocd
+    kind: Issuer
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: argocd-gateway
+  namespace: argocd
+  labels:
+    io.cilium/gateway: argocd
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "argocd.95.133.253.146.sslip.io"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: argocd-gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: argocd-route
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: argocd-gateway
+  hostnames:
+    - "argocd.95.133.253.146.sslip.io"
+  rules:
+    - backendRefs:
+        - name: argocd-server
+          port: 80
+EOF
+
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: "cilium.io/v2alpha1"
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: argocd-gateway-pool
+spec:
+  blocks:
+    - cidr: "95.133.253.146/32"
+  serviceSelector:
+    matchLabels:
+      io.cilium.gateway/owning-gateway: argocd-gateway
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: "cilium.io/v2alpha1"
+kind: CiliumL2AnnouncementPolicy
+metadata:
+  name: argocd-gateway-l2policy
+spec:
+  serviceSelector:
+    matchLabels:
+      io.cilium.gateway/owning-gateway: argocd-gateway
+  nodeSelector:
+    matchExpressions:
+      - key: kubernetes.io/hostname
+        operator: In
+        values:
+          - worker-2
+  interfaces:
+    - ^eth[0-9]+
+  externalIPs: false
+  loadBalancerIPs: true
+EOF
+
+
+
+root@master-1:~# kubectl -n argocd get gateway argocd-gateway
+ectl -n argocd get svc cilium-gateway-argocd-gatewayNAME             CLASS    ADDRESS          PROGRAMMED   AGE
+argocd-gateway   cilium   95.133.253.146   True         4m57s
+root@master-1:~# kubectl -n argocd get svc cilium-gateway-argocd-gateway
+NAME                            TYPE           CLUSTER-IP      EXTERNAL-IP      PORT(S)         AGE
+cilium-gateway-argocd-gateway   LoadBalancer   10.106.219.94   95.133.253.146   443:32113/TCP   4m58s
+
+
+https://argocd.95.133.253.146.sslip.io
+
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+
+
+https://argocd.95.133.253.146.sslip.io/api/dex/callback
+
+Client ID: Ov23liarxg7ni6qT5AQi
+
+908619ab4f0c37c35e7c2d6f8702903b8ad9c347
+
+
+kubectl -n argocd patch secret argocd-secret --type merge -p '{
+  "stringData": {
+    "dex.github.clientSecret": "908619ab4f0c37c35e7c2d6f8702903b8ad9c347"
+  }
+}'
+
+
+
+
+kubectl -n argocd patch configmap argocd-cm --type merge -p '{
+  "data": {
+    "url": "https://argocd.95.133.253.146.sslip.io",
+    "dex.config": "connectors:\n  - type: github\n    id: github\n    name: GitHub\n    config:\n      clientID: Ov23liarxg7ni6qT5AQi\n      clientSecret: $dex.github.clientSecret\n"
+  }
+}'
+
+
+
+kubectl -n argocd rollout restart deployment argocd-dex-server
+kubectl -n argocd rollout status deployment argocd-dex-server
+
+
+kubectl -n argocd rollout restart deployment argocd-server
+kubectl -n argocd rollout status deployment argocd-server
+
+## creating application on ArgoCD
+cat <<EOF | kubectl apply -f -
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: verda-flask-dev
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/yuvrajsingh1607/verda-flask-gitops.git
+    targetRevision: main
+    path: overlays/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: verda-flask-dev
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+EOF
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: verda-flask-staging
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/yuvrajsingh1607/verda-flask-gitops.git
+    targetRevision: main
+    path: overlays/staging
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: verda-flask-staging
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: verda-flask-prod
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/yuvrajsingh1607/verda-flask-gitops.git
+    targetRevision: main
+    path: overlays/prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: verda-flask-prod
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+EOF
+
+
+root@master-1:~# kubectl -n argocd get applications
+NAME                  SYNC STATUS   HEALTH STATUS
+verda-flask-dev       Synced        Progressing
+verda-flask-prod      OutOfSync     Missing
+verda-flask-staging   Synced        Progressing
+
+
+kubectl -n argocd patch configmap argocd-rbac-cm --type merge -p '{
+  "data": {
+    "policy.default": "role:readonly"
+  }
+}'
+
+
+kubectl -n argocd patch configmap argocd-rbac-cm --type merge -p '{
+  "data": {
+    "policy.csv": "g, 53252382, role:admin"
+  }
+}'
+
+53252382: belongs to me
+

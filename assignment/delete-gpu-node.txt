@@ -1,0 +1,23 @@
+
+root@master-1:~# kubectl cordon worker-gpu-1
+node/worker-gpu-1 cordoned
+root@master-1:~#
+root@master-1:~#
+root@master-1:~#
+root@master-1:~# kubectl drain worker-gpu-1 --ignore-daemonsets --delete-emptydir-data --force
+node/worker-gpu-1 already cordoned
+Warning: ignoring DaemonSet-managed Pods: cilium-test-1/host-netns-btz2l, gpu-operator/gpu-feature-discovery-9b5k7, gpu-operator/gpu-operator-node-feature-discovery-worker-cjwbh, gpu-operator/nvidia-container-toolkit-daemonset-5m7fx, gpu-operator/nvidia-dcgm-exporter-czzjp, gpu-operator/nvidia-device-plugin-daemonset-fgjgm, gpu-operator/nvidia-driver-daemonset-mbnqx, gpu-operator/nvidia-mig-manager-2rz44, gpu-operator/nvidia-operator-validator-9hpzb, kube-system/cilium-jd59q, monitoring/kube-prometheus-stack-prometheus-node-exporter-xkdl8
+evicting pod default/gpu-sleep
+evicting pod default/gpu-test
+evicting pod default/gpu-burn-test
+evicting pod gpu-operator/gpu-operator-node-feature-discovery-gc-8fb8d5d8d-s2hhn
+evicting pod gpu-operator/nvidia-cuda-validator-t2tgf
+pod/gpu-test evicted
+pod/gpu-burn-test evicted
+pod/nvidia-cuda-validator-t2tgf evicted
+pod/gpu-sleep evicted
+pod/gpu-operator-node-feature-discovery-gc-8fb8d5d8d-s2hhn evicted
+node/worker-gpu-1 drained
+root@master-1:~#
+root@master-1:~# kubectl delete node worker-gpu-1
+node "worker-gpu-1" deleted

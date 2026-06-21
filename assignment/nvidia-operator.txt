@@ -1,0 +1,156 @@
+
+helm repo add nvidia https://nvidia.github.io/gpu-operator
+helm repo update
+
+kubectl create namespace gpu-operator
+
+helm install --wait gpu-operator \
+  -n gpu-operator \
+  nvidia/gpu-operator \
+  --version=v26.3.2
+
+NAME: gpu-operator
+LAST DEPLOYED: Sun Jun 21 18:37:16 2026
+NAMESPACE: gpu-operator
+STATUS: deployed
+REVISION: 1
+TEST SUITE: None
+root@master-1:~#
+
+cat <<EOF | kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-test
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: gpu-test
+      image: nvidia/cuda:12.4.1-base-ubuntu22.04
+      command: ["nvidia-smi"]
+      resources:
+        limits:
+          nvidia.com/gpu: 1
+EOF
+
+kubectl get pod gpu-test
+NAME       READY   STATUS      RESTARTS   AGE
+gpu-test   0/1     Completed   0          10s
+root@master-1:~# kubectl logs gpu-test
+Sun Jun 21 18:44:28 2026
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.126.20             Driver Version: 580.126.20     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA A100-SXM4-40GB          On  |   00000000:05:00.0 Off |                  Off |
+| N/A   29C    P0             45W /  350W |       0MiB /  40960MiB |      0%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+root@master-1:~#
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-sleep
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: gpu-sleep
+      image: nvidia/cuda:12.4.1-base-ubuntu22.04
+      command: ["sleep", "300"]
+      resources:
+        limits:
+          nvidia.com/gpu: 1
+EOF
+
+
+kubectl describe pod gpu-sleep | grep -A5 "Limits:\|Node:"
+Node:             worker-gpu-1/86.38.238.15
+Start Time:       Sun, 21 Jun 2026 18:45:37 +0000
+Labels:           <none>
+Annotations:      <none>
+Status:           Running
+IP:               10.0.6.62
+--
+    Limits:
+      nvidia.com/gpu:  1
+    Requests:
+      nvidia.com/gpu:  1
+    Environment:       <none>
+    Mounts:
+root@master-1:~#
+
+
+kubectl -n gpu-operator get svc | grep dcgm
+nvidia-dcgm-exporter   ClusterIP   10.98.77.85     <none>        9400/TCP   9m14s
+root@master-1:~#
+
+kubectl -n gpu-operator get svc nvidia-dcgm-exporter --show-labels
+NAME                   TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)    AGE     LABELS
+nvidia-dcgm-exporter   ClusterIP   10.98.77.85   <none>        9400/TCP   9m48s   app=nvidia-dcgm-exporter
+
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nvidia-dcgm-exporter
+  namespace: gpu-operator
+  labels:
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app: nvidia-dcgm-exporter
+  namespaceSelector:
+    matchNames:
+      - gpu-operator
+  endpoints:
+    - port: "9400"
+      interval: 30s
+EOF
+
+
+root@master-1:~# kubectl -n monitoring get prometheus kube-prometheus-stack-prometheus -o jsonpath='{.spec.serviceMonitorSelector}'
+{"matchLabels":{"release":"kube-prometheus-stack"}}
+root@master-1:~#
+root@master-1:~#
+
+cat <<EOF | kubectl apply -f -
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nvidia-dcgm-exporter
+  namespace: gpu-operator
+  labels:
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app: nvidia-dcgm-exporter
+  namespaceSelector:
+    matchNames:
+      - gpu-operator
+  endpoints:
+    - port: gpu-metrics
+      interval: 30s
+EOF
+
+
+

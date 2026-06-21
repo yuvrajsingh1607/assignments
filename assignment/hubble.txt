@@ -1,0 +1,53 @@
+helm upgrade cilium cilium/cilium --version 1.19.5 \
+  --namespace kube-system \
+  --reuse-values \
+  --set hubble.relay.enabled=true \
+  --set hubble.ui.enabled=true \
+  --set hubble.tls.enabled=true \
+  --set hubble.relay.hostNetwork=null
+
+  NAME: cilium
+LAST DEPLOYED: Sun Jun 21 11:09:52 2026
+NAMESPACE: kube-system
+STATUS: deployed
+REVISION: 5
+TEST SUITE: None
+NOTES:
+You have successfully installed Cilium with Hubble Relay and Hubble UI.
+
+Your release version is 1.19.5.
+
+For any further help, visit https://docs.cilium.io/en/v1.19/gettinghelp
+
+
+kubectl -n kube-system get pods -l k8s-app=hubble-relay
+kubectl -n kube-system get pods -l k8s-app=hubble-ui
+
+cat > allow-hubble.sh <<'SCRIPT'
+SERVERS=(31.22.104.56 95.133.253.112 95.133.253.118 95.133.253.146 95.133.253.81 95.133.253.88)
+for PEER in "${SERVERS[@]}"; do
+  ufw allow from "$PEER" to any port 4244 proto tcp
+done
+ufw reload
+echo "Hubble port 4244 allowed on $(hostname)"
+SCRIPT
+
+./run-on-all.sh -f all-nodes.txt -s allow-hubble.sh
+
+kubectl -n kube-system patch configmap hubble-relay-config --type merge -p '{
+  "data": {
+    "config.yaml": "cluster-name: default\npeer-service: \"hubble-peer.kube-system.svc.cluster.local:443\"\nlisten-address: :4245\ngops: true\ngops-port: \"9893\"\nretry-timeout: \nsort-buffer-len-max: \nsort-buffer-drain-timeout: \ntls-hubble-client-cert-file: /var/lib/hubble-relay/tls/client.crt\ntls-hubble-client-key-file: /var/lib/hubble-relay/tls/client.key\ntls-hubble-server-ca-files: /var/lib/hubble-relay/tls/hubble-server-ca.crt\n\ndisable-server-tls: true\n"
+  }
+}'
+
+kubectl -n kube-system delete ds kube-proxy
+kubectl delete pod -l k8s-app=cilium -n kube-system
+kubectl -n kube-system patch svc hubble-peer -p '{"spec":{"internalTrafficPolicy":"Cluster"}}'
+
+
+Port Forward from your local laptop:
+
+ssh -L 12000:localhost:12000 root@95.133.253.81
+
+access the Hubble UI:
+http://localhost:12000/?namespace=monitoring

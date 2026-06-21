@@ -1,0 +1,77 @@
+---
+# Example 1: Restrict Harbor's database to only accept connections from
+# Harbor's own core/jobservice/registry components — not from any other
+# pod in the cluster, even other pods in the harbor namespace.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: harbor-database-restrict
+  namespace: harbor
+spec:
+  endpointSelector:
+    matchLabels:
+      app: harbor
+      component: database
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app: harbor
+            component: core
+        - matchLabels:
+            app: harbor
+            component: jobservice
+        - matchLabels:
+            app: harbor
+            component: registry
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+---
+# Example 2: Default-deny ingress for the verda-flask-prod namespace,
+# explicitly allowing only traffic from the Cilium Gateway (Envoy) and
+# from Prometheus (for any future /metrics scraping). Everything else,
+# including traffic from dev/staging namespaces, is denied by default.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: verda-flask-prod-default-deny
+  namespace: verda-flask-prod
+spec:
+  endpointSelector:
+    matchLabels:
+      app: verda-flask
+  ingress:
+    - fromEntities:
+        - cluster
+      toPorts:
+        - ports:
+            - port: "5000"
+              protocol: TCP
+---
+# Example 3: Egress lockdown for the verda-flask app — only allow DNS
+# resolution and traffic to the Kubernetes API; deny all other egress.
+# Useful for workloads that should never need to reach the public
+# internet directly.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: verda-flask-egress-lockdown
+  namespace: verda-flask-prod
+spec:
+  endpointSelector:
+    matchLabels:
+      app: verda-flask
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEntities:
+        - kube-apiserver

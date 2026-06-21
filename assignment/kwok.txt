@@ -1,0 +1,84 @@
+KWOK_REPO=kubernetes-sigs/kwok
+KWOK_LATEST_RELEASE=$(curl -s "https://api.github.com/repos/${KWOK_REPO}/releases/latest" | grep '"tag_name"' | cut -d'"' -f4)
+echo "Latest KWOK release: $KWOK_LATEST_RELEASE"
+
+kubectl apply -f "https://github.com/${KWOK_REPO}/releases/download/${KWOK_LATEST_RELEASE}/kwok.yaml"
+kubectl apply -f "https://github.com/${KWOK_REPO}/releases/download/${KWOK_LATEST_RELEASE}/stage-fast.yaml"
+
+root@master-1:~#
+root@master-1:~# kubectl -n kube-system get pods -l app=kwok-controller
+NAME                              READY   STATUS    RESTARTS   AGE
+kwok-controller-d5dbcc9d9-8l67c   1/1     Running   0          15s
+root@master-1:~#
+root@master-1:~#
+
+kubectl apply -f ~/kwok-nodes.yaml
+
+ kubectl get nodes | grep kwok | wc -l
+get nodes94
+root@master-1:~# kubectl get nodes
+NAME            STATUS   ROLES           AGE   VERSION
+kwok-node-001   Ready    agent           19s   fake
+kwok-node-002   Ready    agent           19s   fake
+kwok-node-003   Ready    agent           19s   fake
+kwok-node-004   Ready    agent           19s   fake
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kwok-demo
+  namespace: default
+spec:
+  replicas: 50
+  selector:
+    matchLabels:
+      app: kwok-demo
+  template:
+    metadata:
+      labels:
+        app: kwok-demo
+    spec:
+      tolerations:
+        - key: kwok.x-k8s.io/node
+          operator: Equal
+          value: fake
+          effect: NoSchedule
+      nodeSelector:
+        type: kwok
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.10.1
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+EOF
+
+
+
+root@master-1:~# kubectl get pods -l app=kwok-demo -o wide --no-headers | awk '{print $7}' | sort | uniq -c | sort -rn | head -10
+      1 kwok-node-092
+      1 kwok-node-091
+      1 kwok-node-090
+      1 kwok-node-089
+      1 kwok-node-087
+      1 kwok-node-084
+      1 kwok-node-082
+      1 kwok-node-081
+      1 kwok-node-080
+      1 kwok-node-079
+root@master-1:~#
+
+root@master-1:~# kubectl get deployment kwok-demo
+NAME        READY   UP-TO-DATE   AVAILABLE   AGE
+kwok-demo   50/50   50           50          42s
+root@master-1:~#
+
+
+
+kubectl delete -f ~/kwok-nodes.yaml
+kubectl delete deployment kwok-demo
+
+

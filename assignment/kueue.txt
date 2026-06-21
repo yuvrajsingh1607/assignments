@@ -1,0 +1,226 @@
+kubectl apply --server-side -f https://github.com/kubernetes-sigs/kueue/releases/download/v0.18.1/manifests.yaml
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: default-flavor
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: cluster-queue
+spec:
+  namespaceSelector: {}
+  resourceGroups:
+    - coveredResources: ["cpu", "memory"]
+      flavors:
+        - name: default-flavor
+          resources:
+            - name: "cpu"
+              nominalQuota: 4
+            - name: "memory"
+              nominalQuota: 8Gi
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: WorkloadPriorityClass
+metadata:
+  name: high-priority
+value: 1000
+description: "High priority batch jobs — preempt low-priority jobs when resources are scarce"
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: WorkloadPriorityClass
+metadata:
+  name: low-priority
+value: 100
+description: "Low priority batch jobs — yield to high-priority jobs"
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: high-priority-queue
+  namespace: default
+spec:
+  clusterQueue: cluster-queue
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: low-priority-queue
+  namespace: default
+spec:
+  clusterQueue: cluster-queue
+EOF
+
+kubectl get resourceflavor,clusterqueue,workloadpriorityclass
+kubectl -n default get localqueue
+
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: high-prio-job
+  namespace: default
+  labels:
+    kueue.x-k8s.io/queue-name: high-priority-queue
+spec:
+  parallelism: 2
+  completions: 2
+  suspend: true
+  template:
+    spec:
+      priorityClassName: high-priority
+      containers:
+        - name: job
+          image: busybox
+          command: ["sleep", "60"]
+          resources:
+            requests:
+              cpu: "2"
+              memory: "2Gi"
+      restartPolicy: Never
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: low-prio-job
+  namespace: default
+  labels:
+    kueue.x-k8s.io/queue-name: low-priority-queue
+spec:
+  parallelism: 2
+  completions: 2
+  suspend: true
+  template:
+    spec:
+      priorityClassName: low-priority
+      containers:
+        - name: job
+          image: busybox
+          command: ["sleep", "60"]
+          resources:
+            requests:
+              cpu: "2"
+              memory: "2Gi"
+      restartPolicy: Never
+EOF
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: high-priority
+value: 1000
+globalDefault: false
+description: "High priority batch jobs"
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: low-priority
+value: 100
+globalDefault: false
+description: "Low priority batch jobs"
+EOF
+
+kubectl -n default delete job high-prio-job low-prio-job
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: high-prio-job
+  namespace: default
+  labels:
+    kueue.x-k8s.io/queue-name: high-priority-queue
+spec:
+  parallelism: 2
+  completions: 2
+  suspend: true
+  template:
+    spec:
+      priorityClassName: high-priority
+      containers:
+        - name: job
+          image: busybox
+          command: ["sleep", "60"]
+          resources:
+            requests:
+              cpu: "2"
+              memory: "2Gi"
+      restartPolicy: Never
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: low-prio-job
+  namespace: default
+  labels:
+    kueue.x-k8s.io/queue-name: low-priority-queue
+spec:
+  parallelism: 2
+  completions: 2
+  suspend: true
+  template:
+    spec:
+      priorityClassName: low-priority
+      containers:
+        - name: job
+          image: busybox
+          command: ["sleep", "60"]
+          resources:
+            requests:
+              cpu: "2"
+              memory: "2Gi"
+      restartPolicy: Never
+EOF
+
+root@master-1:~# kubectl -n default get localqueue
+NAME                  CLUSTERQUEUE    PENDING WORKLOADS   ADMITTED WORKLOADS
+high-priority-queue   cluster-queue   0                   1
+low-priority-queue    cluster-queue   1                   0
+root@master-1:~# kubectl -n default get jobs
+NAME            STATUS      COMPLETIONS   DURATION   AGE
+high-prio-job   Running     0/2           17s        17s
+low-prio-job    Suspended   0/2                      16s
+root@master-1:~# kubectl get workloads -w
+NAME                      QUEUE                 RESERVED IN     ADMITTED   FINISHED   AGE
+job-high-prio-job-bb158   high-priority-queue   cluster-queue   True                  53s
+job-low-prio-job-ce8db    low-priority-queue                                          52s
+job-high-prio-job-bb158   high-priority-queue   cluster-queue   True       True       64s
+job-high-prio-job-bb158   high-priority-queue   cluster-queue   True       True       64s
+job-low-prio-job-ce8db    low-priority-queue    cluster-queue   True                  64s
+
+root@master-1:~# kubectl -n default get jobs
+NAME            STATUS     COMPLETIONS   DURATION   AGE
+high-prio-job   Complete   2/2           64s        3m6s
+low-prio-job    Complete   2/2           64s        3m5s
+root@master-1:~# kubectl -n default get pods
+NAME                  READY   STATUS      RESTARTS   AGE
+high-prio-job-grbjc   0/1     Completed   0          3m13s
+high-prio-job-sssvv   0/1     Completed   0          3m13s
+low-prio-job-26nj4    0/1     Completed   0          2m8s
+low-prio-job-xmvts    0/1     Completed   0          2m8s
+root@master-1:~#

@@ -1,0 +1,209 @@
+
+which etcdctl || sudo apt-get install -y etcd-client
+
+sudo mkdir -p /var/backups/etcd
+
+sudo ETCDCTL_API=3 etcdctl snapshot save /var/backups/etcd/etcd-snapshot-$(date +%Y%m%d-%H%M%S).db \
+  --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt \
+  --key=/etc/kubernetes/pki/etcd/server.key
+
+  {"level":"info","ts":1782048148.0095654,"caller":"snapshot/v3_snapshot.go:119","msg":"created temporary db file","path":"/var/backups/etcd/etcd-snapshot-20260621-132228.db.part"}
+{"level":"info","ts":"2026-06-21T13:22:28.012793Z","caller":"clientv3/maintenance.go:212","msg":"opened snapshot stream; downloading"}
+{"level":"info","ts":1782048148.012819,"caller":"snapshot/v3_snapshot.go:127","msg":"fetching snapshot","endpoint":"https://127.0.0.1:2379"}
+{"level":"info","ts":"2026-06-21T13:22:28.17416Z","caller":"clientv3/maintenance.go:220","msg":"completed snapshot read; closing"}
+{"level":"info","ts":1782048148.2067099,"caller":"snapshot/v3_snapshot.go:142","msg":"fetched snapshot","endpoint":"https://127.0.0.1:2379","size":"58 MB","took":0.197048514}
+{"level":"info","ts":1782048148.2068179,"caller":"snapshot/v3_snapshot.go:152","msg":"saved","path":"/var/backups/etcd/etcd-snapshot-20260621-132228.db"}
+Snapshot saved at /var/backups/etcd/etcd-snapshot-20260621-132228.db
+
+root@master-1:~# sudo ETCDCTL_API=3 etcdctl snapshot status /var/backups/etcd/etcd-snapshot-20260621-132228.db --write-out=table
++----------+----------+------------+------------+
+|   HASH   | REVISION | TOTAL KEYS | TOTAL SIZE |
++----------+----------+------------+------------+
+| e7fa171b |   591791 |      11725 |      58 MB |
++----------+----------+------------+------------+
+root@master-1:~#
+
+
+wget https://github.com/vmware-tanzu/velero/releases/download/v1.15.2/velero-v1.15.2-linux-amd64.tar.gz
+tar -xvf velero-v1.15.2-linux-amd64.tar.gz
+install -m 755 velero-v1.15.2-linux-amd64/velero /usr/local/bin/velero
+
+kubectl create namespace velero
+
+
+kubectl apply -f - <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  namespace: velero
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: minio
+  template:
+    metadata:
+      labels:
+        app: minio
+    spec:
+      containers:
+      - name: minio
+        image: minio/minio:latest
+        args:
+          - server
+          - /data
+          - --console-address
+          - ":9001"
+        env:
+        - name: MINIO_ROOT_USER
+          value: "minioadmin"
+        - name: MINIO_ROOT_PASSWORD
+          value: "minioadmin123"
+        ports:
+        - containerPort: 9000
+        - containerPort: 9001
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  namespace: velero
+spec:
+  selector:
+    app: minio
+  ports:
+    - name: api
+      port: 9000
+      targetPort: 9000
+    - name: console
+      port: 9001
+      targetPort: 9001
+EOF
+
+
+
+root@master-1:~# kubectl get pods -n velero
+NAME                     READY   STATUS    RESTARTS   AGE
+minio-65bf74cccc-nkpnl   1/1     Running   0          13s
+minio-client             1/1     Running   0          13m
+root@master-1:~#
+root@master-1:~#
+root@master-1:~#
+root@master-1:~#
+root@master-1:~# kubectl exec -it -n velero minio-client -- sh
+sh-5.1# mc alias set local http://minio:9000 minioadmin minioadmin123
+mc: Configuration written to `/root/.mc/config.json`. Please update your access credentials.
+mc: Successfully created `/root/.mc/share`.
+mc: Initialized share uploads `/root/.mc/share/uploads.json` file.
+mc: Initialized share downloads `/root/.mc/share/downloads.json` file.
+Added `local` successfully.
+sh-5.1# mc mb local/k8s-backups
+Bucket created successfully `local/k8s-backups`.
+sh-5.1# mc ls local
+[2026-06-21 14:21:52 UTC]     0B k8s-backups/
+sh-5.1#
+
+
+velero install \
+  --provider aws \
+  --plugins velero/velero-plugin-for-aws:v1.10.0 \
+  --bucket k8s-backups \
+  --backup-location-config region=minio,s3ForcePathStyle="true",s3Url=http://minio.velero.svc.cluster.local:9000 \
+  --secret-file <(cat <<EOF
+[default]
+aws_access_key_id = minioadmin
+aws_secret_access_key = minioadmin123
+EOF
+) \
+  --use-volume-snapshots=false \
+  --namespace velero
+
+
+  root@master-1:~# velero backup-location get
+NAME      PROVIDER   BUCKET/PREFIX   PHASE       LAST VALIDATED                  ACCESS MODE   DEFAULT
+default   aws        k8s-backups     Available   2026-06-21 14:24:52 +0000 UTC   ReadWrite     true
+root@master-1:~#
+
+root@master-1:~# velero get schedules
+root@master-1:~#
+
+
+root@master-1:~# velero backup create test-backup-1 --include-namespaces velero
+Backup request "test-backup-1" submitted successfully.
+Run `velero backup describe test-backup-1` or `velero backup logs test-backup-1` for more details.
+root@master-1:~#
+root@master-1:~#
+root@master-1:~# velero backup get
+NAME            STATUS      ERRORS   WARNINGS   CREATED                         EXPIRES   STORAGE LOCATION   SELECTOR
+test-backup-1   Completed   0        0          2026-06-21 14:32:04 +0000 UTC   29d       default            <none>
+root@master-1:~#
+
+root@master-1:~# velero restore create test-restore-1 --from-backup test-backup-1
+Restore request "test-restore-1" submitted successfully.
+Run `velero restore describe test-restore-1` or `velero restore logs test-restore-1` for more details.
+root@master-1:~# velero restore get
+NAME             BACKUP          STATUS      STARTED                         COMPLETED                       ERRORS   WARNINGS   CREATED                         SELECTOR
+test-restore-1   test-backup-1   Completed   2026-06-21 14:33:24 +0000 UTC   2026-06-21 14:33:26 +0000 UTC   0        8          2026-06-21 14:33:24 +0000 UTC   <none>
+root@master-1:~#
+
+
+velero backup create rancher-backup-1 \
+  --include-namespaces cattle-system,cattle-fleet-system,cattle-fleet-local-system,cattle-fleet-clusters-system,cattle-global-data,cattle-impersonation-system,cattle-local-user-passwords
+
+velero backup create argocd-backup-1 \
+  --include-namespaces argocd
+
+velero backup create harbor-backup-1 \
+   --include-namespaces harbor
+velero backup create cluster-state-backup-1 \
+  --include-cluster-resources=true
+
+
+velero schedule create cluster-daily \
+  --schedule="@every 24h" \
+  --include-cluster-resources=true
+
+velero schedule get
+NAME            STATUS    CREATED                         SCHEDULE     BACKUP TTL   LAST BACKUP   SELECTOR   PAUSED
+cluster-daily   Enabled   2026-06-21 14:42:56 +0000 UTC   @every 24h   0s           n/a           <none>     false
+root@master-1:~#
+
+
+velero schedule create rancher-daily \
+  --schedule="@every 24h" \
+  --include-namespaces cattle-system,cattle-fleet-system,cattle-fleet-local-system,cattle-fleet-clusters-system,cattle-global-data,cattle-impersonation-system,cattle-local-user-passwords
+
+velero schedule create argocd-daily \
+  --schedule="@every 6h" \
+  --include-namespaces argocd
+
+velero schedule create harbor-daily \
+  --schedule="@every 24h" \
+  --include-namespaces harbor
+
+velero backup create cluster-daily \
+  --ttl 720h0m0s   # 30 days
+
+velero restore create full-restore \
+  --from-backup cluster-state-backup-1
+
+velero restore create rancher-restore \
+  --from-backup rancher-backup-1
+
+velero restore create argocd-restore \
+  --from-backup argocd-backup-1
+
+velero restore create harbor-restore \
+  --from-backup harbor-backup-1
+
+current backup of resources(secrets with plain text):
+kubectl get all -A -o yaml > backup.yaml

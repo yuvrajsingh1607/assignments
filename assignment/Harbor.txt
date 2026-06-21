@@ -1,0 +1,297 @@
+helm repo add harbor https://helm.goharbor.io
+helm repo update
+
+kubectl create namespace harbor
+
+cat <<EOF > harbor-values.yaml
+expose:
+  type: clusterIP
+  tls:
+    enabled: false
+externalURL: https://harbor.95.133.253.118.sslip.io
+harborAdminPassword: "Harbor12345"
+persistence:
+  enabled: true
+  persistentVolumeClaim:
+    registry:
+      size: 20Gi
+    database:
+      size: 5Gi
+    redis:
+      size: 2Gi
+    trivy:
+      size: 5Gi
+trivy:
+  enabled: true
+EOF
+
+helm install harbor harbor/harbor \
+  --namespace harbor \
+  -f harbor-values.yaml
+
+
+NAME: harbor
+LAST DEPLOYED: Sat Jun 20 15:57:19 2026
+NAMESPACE: harbor
+STATUS: deployed
+REVISION: 1
+TEST SUITE: None
+NOTES:
+Please wait for several minutes for Harbor deployment to complete.
+Then you should be able to visit the Harbor portal at https://harbor.95.133.253.118.sslip.io
+For more details, please visit https://github.com/goharbor/harbor
+root@master-1:~#
+
+kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/master/deploy/local-path-storage.yaml
+
+kubectl patch storageclass local-path -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+
+root@master-1:~# kubectl get storageclass
+torage get podsNAME                   PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+local-path (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  51s
+root@master-1:~# kubectl -n local-path-storage get pods
+NAME                                     READY   STATUS    RESTARTS   AGE
+local-path-provisioner-d6cffc8ff-bbdt4   1/1     Running   0          51s
+
+root@master-1:~# kubectl -n harbor get pvc
+NAME                              STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+data-harbor-redis-0               Bound    pvc-06125e11-c13c-49af-94d9-f9724cba346e   2Gi        RWO            local-path     <unset>                 13m
+data-harbor-trivy-0               Bound    pvc-cb48c463-974e-4356-8f9f-afedb5631445   5Gi        RWO            local-path     <unset>                 13m
+database-data-harbor-database-0   Bound    pvc-8624e560-48a2-4c9f-ad8c-5b1599b2c0d5   5Gi        RWO            local-path     <unset>                 13m
+harbor-jobservice                 Bound    pvc-abbf0bae-f6a5-461c-8b4c-63ebf2fea5c8   1Gi        RWO            local-path     <unset>                 13m
+harbor-registry                   Bound    pvc-7ea23603-4695-41c0-8ee3-80a31eae5994   20Gi       RWO            local-path     <unset>                 13m
+
+root@master-1:~# kubectl -n harbor get pods
+NAME                                 READY   STATUS    RESTARTS        AGE
+harbor-core-7994fb4db-kvcpf          1/1     Running   6 (4m32s ago)   14m
+harbor-database-0                    1/1     Running   0               14m
+harbor-jobservice-5bc9fb8485-z2brh   1/1     Running   3 (52s ago)     14m
+harbor-nginx-7d4849d4c7-sbqrz        1/1     Running   0               14m
+harbor-portal-66b5d45fc5-x8555       1/1     Running   0               14m
+harbor-redis-0                       1/1     Running   0               14m
+harbor-registry-7d86d4f845-6h65w     2/2     Running   0               14m
+harbor-trivy-0                       1/1     Running   0               14m
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned-bootstrap
+  namespace: harbor
+spec:
+  selfSigned: {}
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: harbor-ca
+  namespace: harbor
+spec:
+  isCA: true
+  commonName: harbor-ca
+  secretName: harbor-ca-secret
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: Issuer
+EOF
+
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: harbor
+  namespace: harbor
+spec:
+  ca:
+    secretName: harbor-ca-secret
+EOF
+
+
+cat <<EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: harbor-gateway-tls
+  namespace: harbor
+spec:
+  secretName: harbor-gateway-tls
+  dnsNames:
+    - "harbor.95.133.253.118.sslip.io"
+  issuerRef:
+    name: harbor
+    kind: Issuer
+EOF
+
+kubectl -n harbor get certificate harbor-gateway-tls
+
+NAME                 READY   SECRET               AGE
+harbor-gateway-tls   True    harbor-gateway-tls   1s
+
+
+# Gateway
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: harbor-gateway
+  namespace: harbor
+  labels:
+    io.cilium/gateway: harbor
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "harbor.95.133.253.118.sslip.io"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: harbor-gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+EOF
+
+# HTTPRoute -> harbor-nginx (Harbor's internal router for ClusterIP exposure mode)
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: harbor-route
+  namespace: harbor
+spec:
+  parentRefs:
+    - name: harbor-gateway
+  hostnames:
+    - "harbor.95.133.253.118.sslip.io"
+  rules:
+    - backendRefs:
+        - name: harbor
+          port: 80
+EOF
+
+# IP pool, pinned to worker-1's IP
+cat <<EOF | kubectl apply -f -
+apiVersion: "cilium.io/v2alpha1"
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: harbor-gateway-pool
+spec:
+  blocks:
+    - cidr: "95.133.253.118/32"
+  serviceSelector:
+    matchLabels:
+      io.cilium.gateway/owning-gateway: harbor-gateway
+EOF
+
+# L2 announcement policy, pinned to worker-1
+cat <<EOF | kubectl apply -f -
+apiVersion: "cilium.io/v2alpha1"
+kind: CiliumL2AnnouncementPolicy
+metadata:
+  name: harbor-gateway-l2policy
+spec:
+  serviceSelector:
+    matchLabels:
+      io.cilium.gateway/owning-gateway: harbor-gateway
+  nodeSelector:
+    matchExpressions:
+      - key: kubernetes.io/hostname
+        operator: In
+        values:
+          - worker-1
+  interfaces:
+    - ^eth[0-9]+
+  externalIPs: false
+  loadBalancerIPs: true
+EOF
+
+
+https://harbor.95.133.253.118.sslip.io
+
+kubectl -n harbor get secret harbor-ca-secret -o jsonpath='{.data.tls\.crt}' | base64 -d > harbor-ca.crt
+cat harbor-ca.crt
+
+
+PS C:\WINDOWS\system32> Import-Certificate -FilePath "C:\Users\YUVRA/Downloads\harbor-ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
+
+
+   PSParentPath: Microsoft.PowerShell.Security\Certificate::LocalMachine\Root
+
+Thumbprint                                Subject
+----------                                -------
+E71987328F00DB153FD60646DE569D298566FDC7  CN=harbor-ca
+
+
+PS C:\WINDOWS\system32>
+
+
+yuvraj@LAPTOP-NQ4VJFEL:~/assignment$ docker login harbor.95.133.253.118.sslip.io -u admin -p Sbi@11223344
+WARNING! Using --password via the CLI is insecure. Use --password-stdin.
+Login Succeeded
+yuvraj@LAPTOP-NQ4VJFEL:~/assignment$ docker push harbor.95.133.253.118.sslip.io/verda-harbor/verda-flask:v1
+The push refers to repository [harbor.95.133.253.118.sslip.io/verda-harbor/verda-flask]
+7a1cb8b88221: Pushed
+7e31a5a3f534: Pushed
+6776d26c8683: Pushed
+b74d3a623fef: Pushed
+266441f24452: Pushed
+7a8fe3802a41: Pushed
+61320b01ae5e: Pushed
+8991c9200d62: Pushed
+be1274d3cce0: Pushed
+3ff28f04bc8c: Pushed
+41b772bee2ce: Pushed
+v1: digest: sha256:c3d1a8ef085aa1ae6b60112be5d8619e25198fef8627c223fe0e66df6a0e8416 size: 856
+yuvraj@LAPTOP-NQ4VJFEL:~/assignment$
+
+
+
+kubectl create secret docker-registry harbor-creds \
+  --docker-server=harbor.95.133.253.118.sslip.io \
+  --docker-username=admin \
+  --docker-password='Sbi@11223344' \
+  --namespace=verda-flask-dev
+
+kubectl create secret docker-registry harbor-creds \
+  --docker-server=harbor.95.133.253.118.sslip.io \
+  --docker-username=admin \
+  --docker-password='Sbi@11223344' \
+  --namespace=verda-flask-staging
+
+kubectl create secret docker-registry harbor-creds \
+  --docker-server=harbor.95.133.253.118.sslip.io \
+  --docker-username=admin \
+  --docker-password='Sbi@11223344' \
+  --namespace=verda-flask-prod
+
+root@master-1:~# kubectl -n argocd get application verda-flask-dev
+ --overwriteNAME              SYNC STATUS   HEALTH STATUS
+verda-flask-dev   Synced        Progressing
+root@master-1:~# kubectl -n argocd annotate application verda-flask-dev argocd.argoproj.io/refresh=hard --overwrite
+application.argoproj.io/verda-flask-dev annotated
+root@master-1:~#
+root@master-1:~# kubectl -n verda-flask-dev get replicaset
+da-flask-dev get podsNAME                     DESIRED   CURRENT   READY   AGE
+verda-flask-58f69685d6   0         0         0       74m
+verda-flask-599bff984    0         0         0       8m18s
+verda-flask-66d5c5bb98   1         1         1       18s
+root@master-1:~# kubectl -n verda-flask-dev get pods
+NAME                           READY   STATUS        RESTARTS      AGE
+verda-flask-58f69685d6-6c5dw   0/1     Terminating   5 (74s ago)   34m
+verda-flask-599bff984-mtkc4    0/1     Terminating   6 (9s ago)    8m19s
+verda-flask-66d5c5bb98-5gcbw   1/1     Running       0             18s
+root@master-1:~#
+
+root@master-1:~# kubectl -n verda-flask-dev exec verda-flask-66d5c5bb98-5gcbw -- python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:5000/health').read().decode())"
+{"status":"healthy","uptime_seconds":161.2,"version":"1.0.0"}
+
+root@master-1:~#
+
